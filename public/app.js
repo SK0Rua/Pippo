@@ -19,6 +19,7 @@ const MODES = {
   flash: { icon: '🃏', name: 'Картки', desc: 'Переверни картку й чесно оціни себе' },
   match: { icon: '🧩', name: 'Пари', desc: 'З’єднай слова з перекладами на швидкість' },
   listen: { icon: '🎧', name: 'Диктант', desc: 'Послухай вимову й запиши слово' },
+  sentence: { icon: '✍️', name: 'Речення', desc: 'Склади речення зі словом — Pippo знайде помилки й підкаже, як краще' },
 };
 
 const SOURCES = {
@@ -474,7 +475,7 @@ function viewAuth(root) {
       h('ul', null,
         h('li', null, '📖 Власні словники для будь-яких мов'),
         h('li', null, '🧠 Розумне повторення в потрібний момент'),
-        h('li', null, '🎯 П’ять режимів тренування'),
+        h('li', null, '🎯 Шість режимів тренування'),
         h('li', null, '🔥 Серії, рівні й денна ціль'))),
     h('div', { class: 'auth-form' }, form)));
   username.focus();
@@ -883,6 +884,7 @@ function importModal(deck) {
 
 async function viewTrain(main, params, alive) {
   const { decks } = await api('/decks');
+  if (state.ai == null) state.ai = await api('/ai/status').then((r) => r.gemini).catch(() => false);
   if (!alive()) return;
   const saved = store.get('train', {});
   const cfg = {
@@ -894,6 +896,10 @@ async function viewTrain(main, params, alive) {
   };
   if (cfg.deckId && !decks.some((d) => String(d.id) === String(cfg.deckId))) cfg.deckId = '';
   if (cfg.mode === 'listen' && !canSpeak) cfg.mode = 'choice';
+  if (cfg.mode === 'sentence' && !state.ai) cfg.mode = 'choice';
+  // Режим недоступний і пояснення чому
+  const unavailable = (key) => (key === 'listen' && !canSpeak ? 'Браузер не підтримує озвучку'
+    : key === 'sentence' && !state.ai ? 'Потрібен Gemini (GEMINI_API_KEY на сервері)' : null);
 
   const total = decks.reduce((s, d) => s + d.total, 0);
   if (!total) {
@@ -920,15 +926,15 @@ async function viewTrain(main, params, alive) {
           decks.map((d) => chip(deck === d, d.name, set({ deckId: d.id }), d.total)))),
       h('section', null, h('h3', null, 'Режим'),
         h('div', { class: 'modes' }, Object.entries(MODES).map(([key, m]) =>
-          h('button', { class: `mode${cfg.mode === key ? ' active' : ''}`, disabled: key === 'listen' && !canSpeak, onclick: set({ mode: key }) },
-            h('span', { class: 'mi' }, m.icon), h('b', null, m.name), h('span', null, key === 'listen' && !canSpeak ? 'Браузер не підтримує озвучку' : m.desc))))),
+          h('button', { class: `mode${cfg.mode === key ? ' active' : ''}`, disabled: !!unavailable(key), onclick: set({ mode: key }) },
+            h('span', { class: 'mi' }, m.icon), h('b', null, m.name), h('span', null, unavailable(key) || m.desc))))),
       h('section', null, h('h3', null, 'Які слова'),
         h('div', { class: 'chips' }, Object.entries(SOURCES).map(([key, [icon, label]]) =>
           chip(cfg.source === key, `${icon} ${label}`, set({ source: key }), key === 'smart' ? (scope.due ? `⏰ ${scope.due}` : null) : key === 'new' ? scope.fresh : null))),
         cfg.source === 'smart' ? h('p', { class: 'muted small' }, 'Спершу слова, які пора повторити, потім нові, потім ті, що даються найгірше.') : null),
       h('section', null, h('h3', null, 'Скільки слів'),
         h('div', { class: 'chips' }, [5, 10, 20, 30].map((n) => chip(cfg.count === n, String(n), set({ count: n }))))),
-      cfg.mode === 'match' || cfg.mode === 'listen' ? null : h('section', null, h('h3', null, 'Напрямок'),
+      ['match', 'listen', 'sentence'].includes(cfg.mode) ? null : h('section', null, h('h3', null, 'Напрямок'),
         h('div', { class: 'chips' },
           chip(cfg.direction === 'forward', 'Слово → переклад', set({ direction: 'forward' })),
           chip(cfg.direction === 'reverse', 'Переклад → слово', set({ direction: 'reverse' })),
@@ -1108,6 +1114,7 @@ function viewPlay(main) {
     }
     if (quiz.mode === 'write') return askWrite(word, sides(word, dir));
     if (quiz.mode === 'listen') return askListen(word);
+    if (quiz.mode === 'sentence') return askSentence(word);
     return askFlash(word, dir);
   }
 
@@ -1241,6 +1248,97 @@ function viewPlay(main) {
       onReveal: () => { header.querySelector('[data-tr]').textContent = `Переклад: ${word.translation}`; },
     });
     setTimeout(replay, 250);
+  }
+
+  /* --- sentence: учень пише речення, Gemini перевіряє --- */
+  function askSentence(word) {
+    let settled = null; // зараховується перша перевірка, переписати можна для практики
+    const input = h('textarea', {
+      class: 'input sentence-input', rows: 3, maxlength: 500, lang: word.langFrom, spellcheck: 'false',
+      placeholder: 'Напиши речення з цим словом… (Enter — перевірити, Shift + Enter — новий рядок)',
+    });
+    const checkBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Перевірити');
+    const skipBtn = h('button', { class: 'btn btn-ghost', type: 'button', onclick: giveUp }, 'Не знаю');
+    const footer = h('div', { class: 'grid', style: { gap: '12px' } });
+    const header = promptBlock('Склади речення зі словом', word.term, word.langFrom);
+    header.append(h('span', { class: 'muted' }, [word.transcription, word.translation].filter(Boolean).join(' · ')));
+    const actions = h('div', { class: 'row-center' }, skipBtn, checkBtn);
+    const form = h('form', { class: 'grid', style: { gap: '12px' }, onsubmit: (e) => { e.preventDefault(); check(); } }, input, actions);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+    });
+    stage.replaceChildren(header, form, footer);
+    setTimeout(() => input.focus(), 30);
+
+    const editable = (on) => {
+      input.readOnly = !on;
+      actions.style.display = on ? '' : 'none'; // атрибут hidden не діє: .btn має власний display
+      checkBtn.disabled = skipBtn.disabled = false;
+    };
+
+    async function check() {
+      const text = input.value.trim();
+      if (text.length < 3) return input.focus();
+      checkBtn.disabled = skipBtn.disabled = true;
+      input.readOnly = true;
+      footer.replaceChildren(h('div', { class: 'thinking' }, svg(pippoSvg('think')), h('b', null, 'Pippo перевіряє речення…')));
+      try {
+        const r = await api('/ai/sentence', { method: 'POST', body: { wordId: word.id, sentence: text } });
+        if (quiz.words[quiz.index] !== word || !stage.contains(footer)) return;
+        if (!settled) settled = { ok: r.wordOk, given: text };
+        editable(false);
+        input.classList.toggle('right', r.wordOk && r.grammarOk);
+        input.classList.toggle('wrong', !r.wordOk);
+        if (r.wordOk) speak(word.term, word.langFrom);
+        review(r);
+      } catch (e) {
+        editable(true);
+        footer.replaceChildren(h('div', { class: 'feedback bad' }, svg(pippoSvg('sad')),
+          h('div', { class: 'grow' }, h('b', null, 'Не вийшло'), h('span', null, e.message))));
+      }
+    }
+
+    function review(r) {
+      const title = !r.wordOk ? 'Слово вжито не в тому значенні'
+        : r.grammarOk ? pick(PHRASES.right) : 'Слово вжито правильно, але є помилки';
+      const retry = h('button', { class: 'btn btn-sm btn-ghost', type: 'button', onclick: () => {
+        editable(true);
+        input.classList.remove('right', 'wrong');
+        footer.replaceChildren();
+        input.focus();
+      } }, '✏️ Переписати');
+      const box = feedbackBox(r.wordOk ? 'good' : 'bad', title, r.comment, advance, word);
+      box.querySelector('.grow').append(h('div', null, retry));
+      const fixes = r.mistakes.length ? h('div', { class: 'sentence-review' },
+        h('span', { class: 'q-label' }, 'Виправлено'),
+        h('p', { class: 'sentence-line' }, `«${r.corrected}»`, speakBtn(r.corrected, word.langFrom, 'Озвучити речення')),
+        h('ul', { class: 'mistakes' }, r.mistakes.map((m) => h('li', null,
+          m.wrong ? h('s', null, m.wrong) : null, m.wrong && m.right ? ' → ' : null, m.right ? h('b', null, m.right) : null,
+          m.why ? h('span', { class: 'muted' }, ` — ${m.why}`) : null)))) : null;
+      const better = r.better ? h('div', { class: 'sentence-review' },
+        h('span', { class: 'q-label' }, '💡 Як сказав би носій мови'),
+        h('p', { class: 'sentence-line' }, `«${r.better}»`, speakBtn(r.better, word.langFrom, 'Озвучити речення'))) : null;
+      footer.replaceChildren(...[box, fixes, better].filter(Boolean));
+    }
+
+    function giveUp() {
+      settled = { ok: false, given: '' };
+      editable(false);
+      footer.replaceChildren(feedbackBox('bad', 'Запам’ятовуй:',
+        word.example ? `${word.term} — ${word.translation}. Приклад: «${word.example}»` : `${word.term} — ${word.translation}`, advance, word));
+    }
+
+    function advance() {
+      if (!settled) return;
+      const s = settled;
+      settled = null;
+      commit(word, s.ok, { given: s.given });
+      next();
+    }
+
+    setKeys((e) => {
+      if (settled && e.key === 'Enter' && document.activeElement !== input) { e.preventDefault(); advance(); }
+    });
   }
 
   /* --- flashcards --- */

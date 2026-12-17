@@ -13,8 +13,8 @@ const SESSION_TTL = 30 * DAY;
 const INTERVALS = [0, 1, 3, 7, 14, 30];
 const MAX_BOX = INTERVALS.length - 1;
 const LANGS = ['en', 'uk', 'de', 'fr', 'es', 'it', 'pl', 'pt', 'cs', 'tr', 'ja', 'zh', 'ko'];
-const MODES = ['choice', 'write', 'flash', 'match', 'listen'];
-const HARD_MODES = ['write', 'listen'];
+const MODES = ['choice', 'write', 'flash', 'match', 'listen', 'sentence'];
+const HARD_MODES = ['write', 'listen', 'sentence'];
 
 const app = express();
 app.disable('x-powered-by');
@@ -607,6 +607,24 @@ app.post('/api/ai/batch', auth, async (req, res) => {
     console.warn('[ai] batch:', e.message);
     aiFailed(req.user.id);
     bad(res, 'Не вдалося перекласти слова. Спробуй ще раз.', 502);
+  }
+});
+
+// Режим «Речення»: Gemini перевіряє речення, яке учень склав зі словом
+app.post('/api/ai/sentence', auth, async (req, res) => {
+  const word = ownWord(req.user.id, toInt(req.body.wordId));
+  if (!word) return bad(res, 'Слово не знайдено', 404);
+  const sentence = clean(req.body.sentence, 500);
+  if (sentence.length < 3) return bad(res, 'Напиши речення');
+  if (!ai.enabled()) return bad(res, 'Для перевірки речень потрібен GEMINI_API_KEY', 501);
+  if (spendAi(req, res, 'sentence', 1)) return;
+  const deck = ownDeck(req.user.id, word.deck_id);
+  try {
+    res.json(await ai.checkSentence({ term: word.term, translation: word.translation, sentence, from: deck.lang_from, to: deck.lang_to }));
+  } catch (e) {
+    console.warn('[ai] sentence:', e.message);
+    aiFailed(req.user.id);
+    bad(res, 'Pippo не зміг перевірити речення. Спробуй ще раз.', 502);
   }
 });
 

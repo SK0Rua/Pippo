@@ -35,13 +35,13 @@ const CARD_PROPS = {
   partOfSpeech: { type: 'STRING' },
 };
 
-async function requestModel(model, prompt, schema, signal) {
+async function requestModel(model, prompt, schema, signal, system) {
   const res = await fetch(`${API}/${model}:generateContent`, {
     method: 'POST',
     signal,
     headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM }] },
+      systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema },
     }),
@@ -55,7 +55,7 @@ async function requestModel(model, prompt, schema, signal) {
 // Моделі Gemini інколи перевантажені або «зависають» на хвилину.
 // Тому запускаємо першу модель, а якщо вона не встигла за HEDGE_MS чи впала —
 // паралельно наступну. Перемагає перша успішна відповідь, решта скасовуються.
-function callGemini(prompt, schema) {
+function callGemini(prompt, schema, system = SYSTEM) {
   return new Promise((resolve, reject) => {
     const controllers = [];
     let started = 0;
@@ -80,7 +80,7 @@ function callGemini(prompt, schema) {
       const hedge = setTimeout(() => { hedged = true; launch(); }, HEDGE_MS);
       const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-      requestModel(model, prompt, schema, controller.signal)
+      requestModel(model, prompt, schema, controller.signal, system)
         .then((data) => settle(resolve, data))
         .catch((e) => {
           if (finished) return;
@@ -227,4 +227,51 @@ Text: """${text}"""`;
   return (data.items || []).slice(0, limit).map((c) => ({ ...cleanCard(c, ''), level: clip(c.level, 3) })).filter((c) => c.term && c.translation);
 }
 
-module.exports = { lookup, translateMany, extract, enabled, AiError };
+const TEACHER = `You are a friendly, precise language teacher. The learner writes a sentence in the language they study
+using the given word, and you check it.
+Rules:
+- "wordOk": true if the given word or phrase is used (any grammatical form is fine: go → went) in a meaning that makes sense in the sentence.
+- "grammarOk": true if the sentence has no grammar, spelling or word-choice mistakes. Ignore a missing final full stop and a lowercase first letter.
+- "corrected": the learner's sentence with only the mistakes fixed, keeping their idea and wording; identical to the input if there are none.
+- "mistakes": each error as { "wrong": fragment from the learner's sentence, "right": the fix, "why": short explanation in the learner's language }. Empty array if none.
+- "better": a more natural way a native speaker would say the same idea with the same word; empty string if the corrected sentence is already natural.
+- "comment": one or two short, encouraging sentences in the learner's language: what was good and what to remember. If the word is used wrongly, explain its real meaning.
+- Never invent mistakes in a correct sentence.`;
+
+// Режим «Речення»: учень склав речення із заданим словом, а модель шукає помилки
+async function checkSentence({ term, translation, sentence, from, to }) {
+  if (!enabled()) throw new AiError('Для перевірки речень потрібен GEMINI_API_KEY', 501);
+  const data = await callGemini(`Source language (studied): ${LANG_NAMES[from]}. Learner's language: ${LANG_NAMES[to]}.
+Word to use: """${term}""" (meaning: ${translation})
+Learner's sentence: """${sentence}"""`, {
+    type: 'OBJECT',
+    properties: {
+      wordOk: { type: 'BOOLEAN' },
+      grammarOk: { type: 'BOOLEAN' },
+      corrected: { type: 'STRING' },
+      mistakes: {
+        type: 'ARRAY',
+        items: { type: 'OBJECT', properties: { wrong: { type: 'STRING' }, right: { type: 'STRING' }, why: { type: 'STRING' } }, required: ['wrong', 'right', 'why'] },
+      },
+      better: { type: 'STRING' },
+      comment: { type: 'STRING' },
+    },
+    required: ['wordOk', 'grammarOk', 'corrected', 'mistakes', 'better', 'comment'],
+  }, TEACHER);
+  const mistakes = (Array.isArray(data.mistakes) ? data.mistakes : [])
+    .map((m) => ({ wrong: clip(m.wrong, 200), right: clip(m.right, 200), why: clip(m.why, 300) }))
+    .filter((m) => m.wrong || m.right)
+    .slice(0, 8);
+  const corrected = clip(data.corrected, 500) || sentence;
+  const better = clip(data.better, 500);
+  return {
+    wordOk: Boolean(data.wordOk),
+    grammarOk: Boolean(data.grammarOk) && !mistakes.length,
+    corrected,
+    mistakes,
+    better: better.toLowerCase() === corrected.toLowerCase() ? '' : better,
+    comment: clip(data.comment, 500),
+  };
+}
+
+module.exports = { lookup, translateMany, extract, checkSentence, enabled, AiError };
