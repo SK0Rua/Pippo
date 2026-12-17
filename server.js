@@ -833,7 +833,9 @@ app.post('/api/quiz/finish', auth, (req, res) => {
   const day = economy.userDay(req.user);
   const duration = Math.round((Date.now() - session.created_at) / 1000);
   const bonusesToday = db.prepare('SELECT COUNT(*) AS n FROM tests WHERE user_id = ? AND day = ? AND xp > 0').get(req.user.id, day).n;
-  const bonus = total >= 5 && correct === total && bonusesToday < economy.LIMITS.perfectBonusPerDay ? 20 : 0;
+  // У «Реченнях» ідеальний раунд — ще й без граматичних помилок (лічильник лише забирає бонус, тож клієнту можна вірити)
+  const flawed = session.mode === 'sentence' ? Math.max(0, toInt(req.body.flawed) || 0) : 0;
+  const bonus = total >= 5 && correct === total && !flawed && bonusesToday < economy.LIMITS.perfectBonusPerDay ? 20 : 0;
   tx(() => {
     db.prepare('UPDATE quiz_sessions SET finished = 1 WHERE id = ?').run(session.id);
     db.prepare('INSERT INTO tests (user_id, mode, total, correct, xp, duration, day, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(

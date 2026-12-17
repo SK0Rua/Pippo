@@ -1285,7 +1285,8 @@ function viewPlay(main) {
       try {
         const r = await api('/ai/sentence', { method: 'POST', body: { wordId: word.id, sentence: text } });
         if (quiz.words[quiz.index] !== word || !stage.contains(footer)) return;
-        if (!settled) settled = { ok: r.wordOk, given: text };
+        // Поличку слова рухає лише правильне вживання слова, а граматику враховує підсумок раунду
+        if (!settled) settled = { ok: r.wordOk, flawed: r.wordOk && !r.grammarOk, given: text, corrected: r.corrected };
         editable(false);
         input.classList.toggle('right', r.wordOk && r.grammarOk);
         input.classList.toggle('wrong', !r.wordOk);
@@ -1332,7 +1333,7 @@ function viewPlay(main) {
       if (!settled) return;
       const s = settled;
       settled = null;
-      commit(word, s.ok, { given: s.given });
+      commit(word, s.ok, { given: s.given, flawed: !!s.flawed, corrected: s.flawed || !s.ok ? s.corrected : '' });
       next();
     }
 
@@ -1447,20 +1448,25 @@ function viewPlay(main) {
     if (state.keyHandler) { document.removeEventListener('keydown', state.keyHandler); state.keyHandler = null; }
     const total = quiz.results.length;
     const correct = quiz.results.filter((r) => r.correct).length;
+    // У «Реченнях» слово могло бути вжите правильно, але з граматичними помилками —
+    // такий раунд не ідеальний, тож відсоток рахуємо за реченнями без помилок
+    const flawed = quiz.results.filter((r) => r.correct && r.flawed).length;
+    const sentences = quiz.mode === 'sentence';
+    const clean = correct - flawed;
     const duration = Math.round((Date.now() - quiz.startedAt) / 1000);
-    const pct = total ? Math.round((correct / total) * 100) : 0;
+    const pct = total ? Math.round((clean / total) * 100) : 0;
     bar.style.width = '100%';
 
     // Спершу дочікуємося всіх відповідей, інакше сервер закриє сесію раніше за них
     await Promise.allSettled([...quiz.inflight]);
     let bonus = 0;
     try {
-      const res = await api('/quiz/finish', { method: 'POST', body: { sessionId: quiz.sessionId } });
+      const res = await api('/quiz/finish', { method: 'POST', body: { sessionId: quiz.sessionId, flawed } });
       bonus = res.bonus;
       setUser(res.user);
     } catch { /* статистика тесту не критична */ }
 
-    const mistakes = quiz.results.filter((r) => !r.correct);
+    const mistakes = quiz.results.filter((r) => !r.correct || r.flawed);
     const mood = pct >= 90 ? 'wow' : pct >= 60 ? 'happy' : pct >= 30 ? 'neutral' : 'sad';
     const title = pct === 100 ? 'Ідеально! 🏆' : pct >= 80 ? 'Супер результат!' : pct >= 50 ? 'Непогано, росте!' : 'Буде краще, обіцяю!';
     if (pct === 100 && total >= 5) confetti();
@@ -1470,7 +1476,10 @@ function viewPlay(main) {
       h('h1', null, title),
       h('div', { class: 'big' }, `${pct}%`),
       h('div', { class: 'result-stats' },
-        h('div', null, h('b', null, `${correct}/${total}`), h('span', { class: 'muted small' }, 'правильно')),
+        sentences
+          ? [h('div', null, h('b', null, `${clean}/${total}`), h('span', { class: 'muted small' }, 'речень без помилок')),
+            h('div', null, h('b', null, `${correct}/${total}`), h('span', { class: 'muted small' }, 'слово вжито правильно'))]
+          : h('div', null, h('b', null, `${correct}/${total}`), h('span', { class: 'muted small' }, 'правильно')),
         h('div', null, h('b', null, `+${quiz.xp + bonus}`), h('span', { class: 'muted small' }, bonus ? `XP (бонус +${bonus})` : 'XP')),
         h('div', null, h('b', null, `+${quiz.grains}`), h('span', { class: 'muted small' }, '🌾 зерняток')),
         h('div', null, h('b', null, duration >= 60 ? `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}` : `${duration} с`), h('span', { class: 'muted small' }, 'час'))),
@@ -1478,7 +1487,8 @@ function viewPlay(main) {
         h('h3', null, 'Над цим попрацюємо'),
         [...new Map(mistakes.map((r) => [r.word.id, r])).values()].map((r) => h('div', { class: 'word-mini' },
           h('div', null, h('b', null, r.word.term), h('span', { class: 'muted' }, ` — ${r.word.translation}`)),
-          r.given ? h('span', { class: 'acc' }, `ти: ${r.given}`) : null))) : null,
+          r.given ? h('div', { class: 'given' }, h('span', { class: 'acc' }, `ти: ${r.given}`),
+            r.corrected && r.corrected !== r.given ? h('span', { class: 'fix' }, `краще: ${r.corrected}`) : null) : null))) : null,
       h('div', { class: 'row-center' },
         mistakes.length ? h('button', { class: 'btn btn-primary btn-lg', onclick: () => startQuiz({ ...quiz.cfg, wordIds: [...new Set(mistakes.map((r) => r.word.id))] }) }, '🔁 Повторити помилки') : null,
         h('button', { class: `btn btn-lg${mistakes.length ? '' : ' btn-primary'}`, onclick: () => startQuiz({ ...quiz.cfg, wordIds: undefined }) }, '▶ Ще раунд'),

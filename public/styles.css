@@ -246,6 +246,9 @@ textarea.input { resize: vertical; min-height: 160px; font-family: ui-monospace,
 .word-mini { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .word-mini:last-child { border-bottom: 0; }
 .acc { font-weight: 800; color: var(--bad); font-size: 14px; white-space: nowrap; }
+.word-mini .given { display: grid; gap: 2px; text-align: right; min-width: 0; }
+.word-mini .given .acc { white-space: normal; }
+.word-mini .fix { font-weight: 800; color: var(--good); font-size: 14px; }
 
 .empty { text-align: center; padding: 40px 20px; display: grid; justify-items: center; gap: 12px; }
 .empty .pippo { width: 120px; height: 120px; }
