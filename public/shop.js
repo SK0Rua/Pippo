@@ -23,6 +23,9 @@ const KIND_LABELS = {
   streak: '🔥 Серія',
   'pack-done': '📦 Пак вивчено',
   purchase: '🛍️ Покупка',
+  'duel-stake': '⚔️ Ставка в дуелі',
+  'duel-win': '⚔️ Виграш у дуелі',
+  'duel-refund': '⚔️ Ставку повернуто',
 };
 
 const packIcon = (id, cls = 'pack-icon') => h('img', { class: cls, src: `/packs/${id}.svg`, alt: '', loading: 'lazy', width: 64, height: 64 });

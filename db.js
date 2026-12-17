@@ -143,7 +143,43 @@ db.exec(`
     bought_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, pack_id)
   );
+
+  -- Дуелі: двоє відповідають на ті самі питання з паку, швидший отримує більше балів
+  CREATE TABLE IF NOT EXISTS duels (
+    id             TEXT PRIMARY KEY,
+    creator_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    opponent_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    invited_id     INTEGER REFERENCES users(id) ON DELETE CASCADE, -- викликаний за ім'ям; NULL — за посиланням або випадковий
+    public         INTEGER NOT NULL DEFAULT 0,                      -- чекає у черзі випадкового пошуку
+    pack_id        TEXT NOT NULL,
+    kind           TEXT NOT NULL,                                   -- rated | stake
+    stake          INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL,                                   -- waiting | playing | finished | cancelled | declined
+    questions      TEXT NOT NULL,
+    creator_score  INTEGER NOT NULL DEFAULT 0,
+    opponent_score INTEGER NOT NULL DEFAULT 0,
+    winner_id      INTEGER,
+    rating_change  INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL,
+    started_at     INTEGER,
+    finished_at    INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS duels_creator ON duels(creator_id, status);
+  CREATE INDEX IF NOT EXISTS duels_opponent ON duels(opponent_id, status);
+  CREATE INDEX IF NOT EXISTS duels_invited ON duels(invited_id, status);
+
+  CREATE TABLE IF NOT EXISTS duel_answers (
+    duel_id TEXT NOT NULL REFERENCES duels(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    q       INTEGER NOT NULL,
+    choice  INTEGER NOT NULL,
+    correct INTEGER NOT NULL,
+    ms      INTEGER NOT NULL,
+    points  INTEGER NOT NULL,
+    PRIMARY KEY (duel_id, user_id, q)
+  );
 `);
+addColumn('users', 'duel_rating', 'INTEGER NOT NULL DEFAULT 1000');
 
 // Старі сесії тренувань більше не потрібні
 db.prepare('DELETE FROM quiz_sessions WHERE created_at < ?').run(Date.now() - 2 * 86400000);

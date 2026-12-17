@@ -365,6 +365,7 @@ const PHRASES = {
 
 const routes = {
   login: viewAuth, register: viewAuth, home: viewHome, dict: viewDict, train: viewTrain, play: viewPlay, stats: viewStats, shop: viewShop, admin: viewAdmin,
+  duels: viewDuels, duel: viewDuel,
 };
 
 function go(hash) {
@@ -386,10 +387,11 @@ async function render() {
     return go('#/login');
   }
   if (state.user && isAuth) return go('#/');
+  if (state.user) startEvents();
 
   const main = h('main', { class: `page page-${name}` });
   $app.replaceChildren();
-  if (state.user && name !== 'play') { $app.append(topbar(name)); refreshPills(); }
+  if (state.user && name !== 'play' && name !== 'duel') { $app.append(topbar(name)); refreshPills(); }
   if (!isAuth) $app.append(main);
   window.scrollTo(0, 0);
   try {
@@ -401,11 +403,11 @@ async function render() {
 
 function topbar(active) {
   const link = (route, icon, label) =>
-    h('a', { href: `#/${route === 'home' ? '' : route}`, class: active === route ? 'active' : '' }, h('span', { class: 'ni' }, icon), h('span', null, label));
+    h('a', { href: `#/${route === 'home' ? '' : route}`, class: active === route ? 'active' : '', title: label }, h('span', { class: 'ni' }, icon), h('span', null, label));
   return h('header', { class: 'topbar' },
     h('a', { class: 'logo', href: '#/' }, svg(pippoSvg('happy')), 'Pippo'),
     h('nav', { class: 'nav' },
-      link('home', '🏠', 'Головна'), link('dict', '📖', 'Словник'), link('train', '🎯', 'Тренування'), link('shop', '🛍️', 'Паки'), link('stats', '📊', 'Прогрес')),
+      link('home', '🏠', 'Головна'), link('dict', '📖', 'Словник'), link('train', '🎯', 'Тренування'), link('duels', '⚔️', 'Дуелі'), link('shop', '🛍️', 'Паки'), link('stats', '📊', 'Прогрес')),
     h('div', { class: 'pills', id: 'pills' }),
     state.user.isAdmin ? h('a', { class: 'btn btn-ghost btn-sm', href: '#/admin', title: 'Адмінка' }, '📊') : null,
     h('button', { class: 'btn btn-ghost btn-sm user-btn', title: 'Вийти', onclick: logout }, h('span', { class: 'un' }, state.user.username), ' ↪'));
@@ -425,6 +427,7 @@ function refreshPills() {
 
 async function logout() {
   await api('/auth/logout', { method: 'POST', body: {} }).catch(() => {});
+  stopEvents();
   state.user = null;
   go('#/login');
 }
@@ -476,6 +479,7 @@ function viewAuth(root) {
         h('li', null, '📖 Власні словники для будь-яких мов'),
         h('li', null, '🧠 Розумне повторення в потрібний момент'),
         h('li', null, '🎯 Шість режимів тренування'),
+        h('li', null, '⚔️ Онлайн-дуелі з друзями'),
         h('li', null, '🔥 Серії, рівні й денна ціль'))),
     h('div', { class: 'auth-form' }, form)));
   username.focus();

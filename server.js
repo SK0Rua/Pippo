@@ -977,6 +977,8 @@ app.get('/api/stats', auth, (req, res) => {
     user: publicUser(getUser(uid)), totals, boxes, heatmap, overall, hardest, recentTests, wordOfDay, intervals: INTERVALS });
 });
 
+require('./duels')(app, { auth, bad, clean, toInt });
+
 app.use('/api', (req, res) => bad(res, 'Не знайдено', 404));
 
 app.use((err, req, res, _next) => {

@@ -59,7 +59,7 @@ const addWord = (user, deckId, term, translation = 'переклад', example =
     env: {
       ...process.env,
       PIPPO_DB: ':memory:', PORT: String(PORT), GEMINI_API_KEY: '', NODE_ENV: 'test',
-      PIPPO_ADMIN: 'alice', AI_WORDS_PER_HOUR: '3', AI_WORDS_PER_DAY: '5', AI_REQUESTS_PER_HOUR: '4',
+      PIPPO_ADMIN: 'alice', AI_WORDS_PER_HOUR: '3', AI_WORDS_PER_DAY: '5', AI_REQUESTS_PER_HOUR: '4', DUEL_TIME_SCALE: '0.1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -412,6 +412,91 @@ const addWord = (user, deckId, term, translation = 'переклад', example =
     await test('журнал зерняток показує стартовий подарунок', async () => {
       const g = (await api('/grains', { user: alice })).data;
       ok(g.history.some((r) => r.kind === 'start' && r.amount === 50), 'немає запису про подарунок');
+    });
+
+    /* ---------- дуелі ---------- */
+    group('Дуелі');
+    const erin = await register('duel-erin');
+    const frank = await register('duel-frank');
+    const packId = (await api('/duels', { user: erin })).data.packs[0].id;
+    const grainsOf = async (user) => (await api('/me', { user })).data.user.grains;
+    const ratingOf = async (user) => (await api('/duels', { user })).data.rating;
+    const duelState = async (id, user) => (await api(`/duels/${id}`, { user })).data.duel;
+
+    // Відіграє дуель до кінця: обидва відповідають на кожне питання, frank першим і навмання
+    async function playOut(id, from = 0) {
+      for (let q = from; q < 10; q++) {
+        let s;
+        for (let i = 0; i < 200; i++) {
+          s = await duelState(id, erin);
+          if (s.game && s.game.phase === 'question' && s.game.q === q) break;
+          await sleep(20);
+        }
+        ok(s.game && s.game.q === q, `питання ${q} не почалось`);
+        ok(!('answer' in s.game.question), 'правильна відповідь видна до розкриття');
+        const r = await api(`/duels/${id}/answer`, { method: 'POST', body: { q, choice: 0 }, user: frank });
+        eq(r.status, 200, `відповідь frank на ${q}`);
+        eq((await api(`/duels/${id}/answer`, { method: 'POST', body: { q, choice: r.data.answer }, user: erin })).status, 200, `відповідь erin на ${q}`);
+      }
+      for (let i = 0; i < 200; i++) {
+        const s = await duelState(id, erin);
+        if (s.status === 'finished') return s;
+        await sleep(20);
+      }
+      throw new Error('дуель не завершилась');
+    }
+
+    await test('сам себе викликати не можна, а незнайомого гравця — тим паче', async () => {
+      eq((await api('/duels', { method: 'POST', body: { packId, kind: 'rated', opponent: 'duel-erin' }, user: erin })).status, 400, 'себе');
+      eq((await api('/duels', { method: 'POST', body: { packId, kind: 'rated', opponent: 'nobody' }, user: erin })).status, 404, 'незнайомий');
+    });
+    await test('ставка більша за баланс не приймається', async () => {
+      eq((await api('/duels', { method: 'POST', body: { packId, kind: 'stake', stake: 100 }, user: erin })).status, 400, 'статус');
+    });
+    await test('виклик за ім’ям бачить лише викликаний, і він може відхилити', async () => {
+      const d = (await api('/duels', { method: 'POST', body: { packId, kind: 'rated', opponent: 'duel-frank' }, user: erin })).data.duel;
+      ok((await api('/duels', { user: frank })).data.incoming.some((x) => x.id === d.id), 'немає у вхідних');
+      eq((await api(`/duels/${d.id}`, { user: alice })).status, 404, 'чужий бачить');
+      eq((await api(`/duels/${d.id}/accept`, { method: 'POST', body: {}, user: alice })).status, 403, 'чужий приймає');
+      eq((await api(`/duels/${d.id}/decline`, { method: 'POST', body: {}, user: frank })).status, 200, 'відхилити');
+      eq((await duelState(d.id, erin)).status, 'declined', 'статус');
+    });
+    await test('рейтингова дуель: бали за правильність і швидкість, рейтинг переходить від одного до іншого', async () => {
+      const before = (await ratingOf(erin)) + (await ratingOf(frank));
+      const d = (await api('/duels', { method: 'POST', body: { packId, kind: 'rated' }, user: erin })).data.duel;
+      eq((await api(`/duels/${d.id}/accept`, { method: 'POST', body: {}, user: erin })).status, 400, 'власний виклик');
+      eq((await api(`/duels/${d.id}/accept`, { method: 'POST', body: {}, user: frank })).status, 200, 'прийняти за посиланням');
+      const s = await playOut(d.id);
+      const [c, v] = [s.scores[erin.id], s.scores[frank.id]];
+      ok(c >= 5000, `erin завжди права, а має ${c}`);
+      eq(s.winnerId, c > v ? erin.id : c < v ? frank.id : null, 'переможець');
+      eq((await ratingOf(erin)) + (await ratingOf(frank)), before, 'сума рейтингів');
+      eq(s.answers.length, 20, 'відповіді збережено');
+    });
+    await test('на одне питання відповісти двічі не можна', async () => {
+      const d = (await api('/duels', { method: 'POST', body: { packId, kind: 'rated' }, user: erin })).data.duel;
+      await api(`/duels/${d.id}/accept`, { method: 'POST', body: {}, user: frank });
+      for (let i = 0; i < 200 && !((await duelState(d.id, erin)).game?.phase === 'question'); i++) await sleep(20);
+      eq((await api(`/duels/${d.id}/answer`, { method: 'POST', body: { q: 0, choice: 1 }, user: frank })).status, 200, 'перша');
+      eq((await api(`/duels/${d.id}/answer`, { method: 'POST', body: { q: 0, choice: 2 }, user: frank })).status, 409, 'друга');
+      eq((await api('/duels', { method: 'POST', body: { packId, kind: 'rated' }, user: frank })).status, 409, 'нова дуель посеред гри');
+      eq((await api(`/duels/${d.id}/answer`, { method: 'POST', body: { q: 0, choice: 1 }, user: erin })).status, 200, 'суперник');
+      await playOut(d.id, 1);
+    });
+    await test('дуель на ставку: зернятка не з’являються й не зникають', async () => {
+      const before = (await grainsOf(erin)) + (await grainsOf(frank));
+      const d = (await api('/duels', { method: 'POST', body: { packId, kind: 'stake', stake: 25 }, user: erin })).data.duel;
+      await api(`/duels/${d.id}/accept`, { method: 'POST', body: {}, user: frank });
+      const s = await playOut(d.id);
+      eq((await grainsOf(erin)) + (await grainsOf(frank)), before, 'сума зерняток');
+      if (s.winnerId) eq(await grainsOf(s.winnerId === erin.id ? erin : frank), 50 + 25, 'виграш');
+    });
+    await test('випадковий пошук зводить двох гравців з однаковими умовами', async () => {
+      const a = (await api('/duels', { method: 'POST', body: { packId, kind: 'rated', random: true }, user: alice })).data.duel;
+      eq(a.status, 'waiting', 'перший чекає');
+      const b = (await api('/duels', { method: 'POST', body: { packId, kind: 'rated', random: true }, user: bob })).data.duel;
+      eq(b.id, a.id, 'та сама дуель');
+      eq(b.status, 'playing', 'гра почалась');
     });
   } finally {
     server.kill();
