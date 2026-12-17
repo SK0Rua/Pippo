@@ -65,7 +65,8 @@ async function captureModal(deck, decks, { text = '', word = '' } = {}) {
   if (state.ai == null) state.ai = await api('/ai/status').then((r) => r.gemini).catch(() => false);
   const picker = deckPicker(decks, deck);
   let tokens = [];
-  let selRange = null;
+  let sel = []; // індекси вибраних слів за зростанням; можуть іти з пропусками («put … off»)
+  let anchor = 0;
   let selSentence = '';
   let seq = 0;
   let added = 0;
@@ -75,7 +76,7 @@ async function captureModal(deck, decks, { text = '', word = '' } = {}) {
   const tokensBox = h('div', { class: 'tokens' });
   const manual = h('input', {
     class: 'input', placeholder: 'або введи слово чи фразу', maxlength: 100, value: word,
-    oninput: () => { if (selRange) { selRange = null; highlight(); } },
+    oninput: () => { if (sel.length) { sel = []; highlight(); } },
   });
   const analyzeBtn = h('button', { class: 'btn btn-primary' }, 'Розібрати');
   const result = h('div', { class: 'capture-result' });
@@ -96,34 +97,42 @@ async function captureModal(deck, decks, { text = '', word = '' } = {}) {
   function renderTokens() {
     const txt = area.value.slice(0, 3000);
     tokens = [];
-    selRange = null;
+    sel = [];
     const out = [];
     let last = 0;
     for (const m of txt.matchAll(/[\p{L}\p{M}][\p{L}\p{M}\p{N}'’-]*/gu)) {
       if (m.index > last) out.push(txt.slice(last, m.index));
       const i = tokens.length;
-      const el = h('button', { type: 'button', class: 'tok', onclick: (e) => pickToken(i, e.shiftKey) }, m[0]);
+      const el = h('button', { type: 'button', class: 'tok', onclick: (e) => pickToken(i, e) }, m[0]);
       tokens.push({ start: m.index, end: m.index + m[0].length, el });
       out.push(el);
       last = m.index + m[0].length;
     }
     out.push(txt.slice(last));
-    tokensBox.replaceChildren(h('div', { class: 'muted small tokens-hint' }, 'Натисни на слово, потім «Розібрати». Shift + клік — виділити фразу (напр. «give up»).'), ...out);
+    tokensBox.replaceChildren(h('div', { class: 'muted small tokens-hint' }, 'Натисни на слово, потім «Розібрати». Shift + клік — фраза підряд («give up»), '
+      + 'Ctrl + клік — додати чи прибрати окреме слово («put the decision off» → «put off»).'), ...out);
     tokensBox.hidden = !tokens.length;
   }
 
   function highlight() {
-    tokens.forEach((t, i) => t.el.classList.toggle('sel', !!selRange && i >= selRange[0] && i <= selRange[1]));
+    tokens.forEach((t, i) => t.el.classList.toggle('sel', sel.includes(i)));
   }
 
-  function selectRange(a, b) {
-    selRange = [a, b];
+  function select(list) {
+    sel = [...new Set(list)].sort((a, b) => a - b);
     highlight();
+    if (!sel.length) { manual.value = ''; return; }
     const txt = area.value;
-    const start = tokens[a].start;
-    const end = tokens[b].end;
-    manual.value = txt.slice(start, end);
-    selSentence = sentenceAround(txt, start, end);
+    // Слова підряд беремо з тексту як є, між розірваними частинами — пробіл
+    const parts = [];
+    let from = sel[0];
+    sel.forEach((i, k) => {
+      if (sel[k + 1] === i + 1) return;
+      parts.push(txt.slice(tokens[from].start, tokens[i].end));
+      from = sel[k + 1];
+    });
+    manual.value = parts.join(' ').slice(0, 100);
+    selSentence = sentenceAround(txt, tokens[sel[0]].start, tokens[sel.at(-1)].end);
     // Лише виділяємо: розбір коштує ліміт ШІ, а клік міг бути випадковим
     analyzeBtn.focus();
   }
@@ -131,12 +140,19 @@ async function captureModal(deck, decks, { text = '', word = '' } = {}) {
   function analyze() {
     const phrase = manual.value.trim();
     if (!phrase) { manual.focus(); return; }
-    lookup(phrase, selRange ? selSentence : findSentence(phrase));
+    lookup(phrase, sel.length ? selSentence : findSentence(phrase));
   }
 
-  function pickToken(i, extend) {
-    if (extend && selRange) selectRange(Math.min(selRange[0], i), Math.max(selRange[1], i));
-    else selectRange(i, i);
+  function pickToken(i, e) {
+    if (e.ctrlKey || e.metaKey) {
+      select(sel.includes(i) ? sel.filter((j) => j !== i) : [...sel, i]);
+    } else if (e.shiftKey && sel.length) {
+      const [a, b] = [Math.min(anchor, i), Math.max(anchor, i)];
+      select([...sel, ...Array.from({ length: b - a + 1 }, (_, k) => a + k)]);
+    } else {
+      select([i]);
+    }
+    anchor = i;
   }
 
   function findSentence(phrase) {
@@ -180,8 +196,8 @@ async function captureModal(deck, decks, { text = '', word = '' } = {}) {
           await api('/words', { method: 'POST', body: { deckId: target.id, term: term.value, translation: tr.value, transcription: tx.value, example: ex.value } });
           added++;
           toast(`«${term.value.trim()}» додано в «${target.name}» 👍`, 'good');
-          if (selRange) tokens.slice(selRange[0], selRange[1] + 1).forEach((t) => t.el.classList.add('added'));
-          selRange = null;
+          sel.forEach((i) => tokens[i].el.classList.add('added'));
+          sel = [];
           highlight();
           result.replaceChildren(h('p', { class: 'muted small' }, 'Готово! Вибери інше слово й натисни «Розібрати», якщо хочеш додати ще.'));
         } catch (err) {
